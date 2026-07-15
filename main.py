@@ -1,0 +1,183 @@
+"""RAG app: upload documents, then ask questions grounded in their content.
+
+Local dev:   uvicorn main:app --reload
+Production:  uvicorn main:app --host 0.0.0.0 --port 8000  (run via Docker, see Dockerfile)
+"""
+import logging
+import os
+import shutil
+import time
+import uuid
+
+import anthropic
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+from slowapi.errors import RateLimitExceeded
+
+from rag.chunking import SUPPORTED_EXTENSIONS, chunk_text, extract_text
+from rag.llm import generate_answer
+from rag.logging_config import configure_logging, logger
+from rag.security import RATE_LIMIT, limiter, require_api_key
+from rag.vectorstore import VectorStore
+
+load_dotenv()
+configure_logging()
+
+# --- Configuration ---
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1000"))
+CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "200"))
+TOP_K = int(os.getenv("TOP_K", "5"))
+CHROMA_DIR = os.getenv("CHROMA_DIR", "./chroma_db")
+UPLOAD_DIR = os.getenv("UPLOAD_DIR", "./data/uploads")
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
+
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+app = FastAPI(title="RAG App", description="Ask questions about your uploaded documents.")
+app.state.limiter = limiter
+
+
+@app.exception_handler(RateLimitExceeded)
+def rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    return JSONResponse(status_code=429, content={"detail": "Too many requests. Please slow down."})
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Give every request a short id and log its outcome + timing."""
+    req_id = uuid.uuid4().hex[:8]
+    start = time.time()
+    response = await call_next(request)
+    duration_ms = round((time.time() - start) * 1000, 1)
+    logger.info(
+        f"[{req_id}] {request.method} {request.url.path} "
+        f"-> {response.status_code} ({duration_ms}ms)"
+    )
+    return response
+
+
+# Initialized once at startup, reused across requests
+logger.info("Loading embedding model and vector store...")
+vector_store = VectorStore(persist_dir=CHROMA_DIR, embedding_model=EMBEDDING_MODEL)
+claude_client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
+logger.info(f"Ready. {vector_store.document_count()} chunks already indexed.")
+
+
+class QueryRequest(BaseModel):
+    question: str
+    top_k: int | None = None
+
+
+class QueryResponse(BaseModel):
+    answer: str
+    sources: list[dict]
+
+
+@app.get("/")
+def serve_ui():
+    return FileResponse(os.path.join(os.path.dirname(__file__), "static", "index.html"))
+
+
+@app.get("/api/status")
+def health_check():
+    return {
+        "status": "ok",
+        "documents_indexed": vector_store.document_count(),
+        "sources": vector_store.list_sources(),
+    }
+
+
+@app.post("/upload")
+@limiter.limit(RATE_LIMIT)
+async def upload_document(
+    request: Request, file: UploadFile = File(...), _auth=Depends(require_api_key)
+):
+    """Upload a document: extract text, chunk it, embed it, and store it in the vector DB.
+
+    Supported types: PDF, DOCX, PPTX, TXT, MD, CSV, XLSX.
+    """
+    ext = os.path.splitext(file.filename)[1].lower()
+    if ext not in SUPPORTED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type '{ext}'. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}",
+        )
+
+    # Enforce a max upload size while streaming to disk, instead of trusting
+    # Content-Length (which a client can lie about) or reading the whole
+    # file into memory first.
+    max_bytes = MAX_UPLOAD_MB * 1024 * 1024
+    save_path = os.path.join(UPLOAD_DIR, file.filename)
+    written = 0
+    try:
+        with open(save_path, "wb") as f:
+            while chunk := await file.read(1024 * 1024):
+                written += len(chunk)
+                if written > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds the {MAX_UPLOAD_MB}MB limit.",
+                    )
+                f.write(chunk)
+    except HTTPException:
+        if os.path.exists(save_path):
+            os.remove(save_path)
+        raise
+
+    try:
+        pages = extract_text(save_path)
+    except Exception as e:
+        logger.warning(f"Extraction failed for {file.filename}: {e}")
+        raise HTTPException(status_code=422, detail=f"Failed to extract text: {e}")
+
+    if not pages:
+        raise HTTPException(
+            status_code=422,
+            detail="No extractable text found (the file may be empty, scanned/image-only, etc.).",
+        )
+
+    chunks = chunk_text(
+        pages, source=file.filename, chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP
+    )
+    added = vector_store.add_chunks(chunks)
+    logger.info(f"Indexed '{file.filename}': {len(pages)} pages -> {added} chunks")
+
+    return {
+        "filename": file.filename,
+        "pages_extracted": len(pages),
+        "chunks_added": added,
+    }
+
+
+@app.post("/query", response_model=QueryResponse)
+@limiter.limit(RATE_LIMIT)
+def query(request: Request, body: QueryRequest, _auth=Depends(require_api_key)):
+    """Ask a question. Retrieves relevant chunks and asks Claude to answer from them."""
+    if vector_store.document_count() == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="No documents indexed yet. Upload a document via /upload first.",
+        )
+
+    top_k = body.top_k or TOP_K
+    chunks = vector_store.query(body.question, top_k=top_k)
+
+    try:
+        answer = generate_answer(claude_client, CLAUDE_MODEL, body.question, chunks)
+    except anthropic.APIError as e:
+        logger.error(f"Claude API error: {e}")
+        raise HTTPException(status_code=502, detail="The AI service is temporarily unavailable.")
+
+    sources = [
+        {
+            "source": c["metadata"].get("source"),
+            "page": c["metadata"].get("page"),
+            "relevance_distance": round(c["distance"], 4),
+        }
+        for c in chunks
+    ]
+    return QueryResponse(answer=answer, sources=sources)

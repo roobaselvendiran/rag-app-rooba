@@ -1,0 +1,17 @@
+services:
+  rag-app:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      # Named volumes persist your vector index and uploaded files across
+      # container restarts/rebuilds — without these, every redeploy wipes them.
+      - chroma_data:/app/chroma_db
+      - upload_data:/app/data/uploads
+    restart: unless-stopped
+
+volumes:
+  chroma_data:
+  upload_data:

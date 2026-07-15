@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>The Reading Room</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #EEEEE6;
+    --paper-raised: #F7F7F1;
+    --ink: #17251F;
+    --ink-soft: #4B5A53;
+    --teal: #2A5F5A;
+    --teal-deep: #1D4642;
+    --brass: #B08A3E;
+    --brass-soft: #E4D3A8;
+    --line: #D8D8CC;
+    --error: #A23E33;
+    --radius: 3px;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: 'IBM Plex Sans', sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+
+  .app {
+    display: grid;
+    grid-template-columns: 300px 1fr;
+    min-height: 100vh;
+  }
+
+  @media (max-width: 800px) {
+    .app { grid-template-columns: 1fr; }
+    .shelf { border-right: none; border-bottom: 1px solid var(--line); }
+  }
+
+  /* ---------- Sidebar: "The Shelf" ---------- */
+  .shelf {
+    background: var(--paper-raised);
+    border-right: 1px solid var(--line);
+    padding: 28px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .shelf h1 {
+    font-family: 'Newsreader', serif;
+    font-weight: 600;
+    font-size: 24px;
+    margin: 0;
+    letter-spacing: -0.01em;
+  }
+
+  .shelf .tagline {
+    font-size: 12.5px;
+    color: var(--ink-soft);
+    margin-top: -14px;
+    font-style: italic;
+    font-family: 'Newsreader', serif;
+  }
+
+  .upload-zone {
+    border: 1.5px dashed var(--line);
+    border-radius: var(--radius);
+    padding: 22px 14px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+    background: var(--paper);
+  }
+  .upload-zone:hover, .upload-zone.dragover {
+    border-color: var(--teal);
+    background: #E7EFEC;
+  }
+  .upload-zone .icon { font-size: 20px; margin-bottom: 6px; display: block; }
+  .upload-zone .label { font-size: 13px; color: var(--ink-soft); }
+  .upload-zone input { display: none; }
+
+  .doc-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow-y: auto;
+    flex: 1;
+  }
+
+  .doc-list .section-label {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    margin: 6px 0 2px;
+  }
+
+  .doc-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    font-size: 13px;
+    animation: slideIn 0.25s ease;
+  }
+  .doc-item .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--teal); flex-shrink: 0; }
+  .doc-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .empty-shelf {
+    color: var(--ink-soft);
+    font-size: 13px;
+    font-style: italic;
+    font-family: 'Newsreader', serif;
+    padding: 10px 2px;
+  }
+
+  .status-line {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 11px;
+    color: var(--ink-soft);
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+  }
+
+  /* ---------- Main: "The Room" ---------- */
+  .room {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+
+  .thread {
+    flex: 1;
+    overflow-y: auto;
+    padding: 40px 48px;
+    display: flex;
+    flex-direction: column;
+    gap: 26px;
+  }
+
+  @media (max-width: 800px) {
+    .thread { padding: 24px 18px; }
+  }
+
+  .welcome {
+    max-width: 480px;
+    margin: 10vh auto 0;
+    text-align: center;
+    color: var(--ink-soft);
+  }
+  .welcome h2 {
+    font-family: 'Newsreader', serif;
+    font-weight: 500;
+    font-size: 22px;
+    color: var(--ink);
+    margin-bottom: 8px;
+  }
+  .welcome p { font-size: 14px; }
+
+  .msg { max-width: 680px; animation: fadeUp 0.3s ease; }
+  .msg.user { align-self: flex-end; }
+  .msg.assistant { align-self: flex-start; width: 100%; }
+
+  .msg.user .bubble {
+    background: var(--teal-deep);
+    color: var(--paper-raised);
+    padding: 12px 16px;
+    border-radius: var(--radius);
+    font-size: 14.5px;
+  }
+
+  .msg.assistant .bubble {
+    background: var(--paper-raised);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--teal);
+    padding: 16px 20px;
+    border-radius: var(--radius);
+    font-size: 14.5px;
+    white-space: pre-wrap;
+  }
+
+  .msg.assistant .bubble.error {
+    border-left-color: var(--error);
+    color: var(--error);
+  }
+
+  .sources {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .stamp {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 10.5px;
+    color: var(--teal-deep);
+    background: var(--brass-soft);
+    border: 1px solid var(--brass);
+    border-radius: 2px;
+    padding: 3px 7px;
+    letter-spacing: 0.01em;
+  }
+
+  .thinking {
+    display: flex;
+    gap: 4px;
+    padding: 4px 0;
+  }
+  .thinking span {
+    width: 5px; height: 5px; border-radius: 50%;
+    background: var(--ink-soft);
+    animation: pulse 1.1s infinite ease-in-out;
+  }
+  .thinking span:nth-child(2) { animation-delay: 0.15s; }
+  .thinking span:nth-child(3) { animation-delay: 0.3s; }
+
+  /* ---------- Composer ---------- */
+  .composer {
+    border-top: 1px solid var(--line);
+    background: var(--paper-raised);
+    padding: 16px 48px 22px;
+  }
+  @media (max-width: 800px) { .composer { padding: 14px 18px 18px; } }
+
+  .composer-inner {
+    max-width: 680px;
+    margin: 0 auto;
+    display: flex;
+    gap: 10px;
+    align-items: flex-end;
+  }
+
+  .composer textarea {
+    flex: 1;
+    resize: none;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 11px 14px;
+    font-family: 'IBM Plex Sans', sans-serif;
+    font-size: 14px;
+    background: var(--paper);
+    color: var(--ink);
+    max-height: 140px;
+  }
+  .composer textarea:focus {
+    outline: none;
+    border-color: var(--teal);
+  }
+
+  .composer button {
+    background: var(--teal-deep);
+    color: var(--paper-raised);
+    border: none;
+    border-radius: var(--radius);
+    padding: 11px 18px;
+    font-family: 'IBM Plex Sans', sans-serif;
+    font-weight: 500;
+    font-size: 13.5px;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .composer button:hover:not(:disabled) { background: var(--teal); }
+  .composer button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .composer button:focus-visible,
+  .upload-zone:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--teal);
+    outline-offset: 2px;
+  }
+
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateX(-6px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes pulse {
+    0%, 80%, 100% { opacity: 0.25; }
+    40% { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .msg, .doc-item, .thinking span { animation: none !important; }
+  }
+</style>
+</head>
+<body>
+  <div class="app">
+    <aside class="shelf">
+      <div>
+        <h1>The Reading Room</h1>
+        <div class="tagline">ask only what the shelf can answer</div>
+      </div>
+
+      <label class="upload-zone" id="uploadZone">
+        <span class="icon">&#8617;</span>
+        <span class="label" id="uploadLabel">Drop a file here, or click to add<br><span style="font-size:11px">PDF · DOCX · PPTX · TXT · MD · CSV · XLSX</span></span>
+        <input type="file" id="fileInput" accept=".pdf,.docx,.pptx,.txt,.md,.csv,.xlsx" />
+      </label>
+
+      <div class="doc-list" id="docList">
+        <div class="empty-shelf">The shelf is empty. Add a document to begin.</div>
+      </div>
+
+      <div class="status-line" id="statusLine">checking connection&hellip;</div>
+    </aside>
+
+    <main class="room">
+      <div class="thread" id="thread">
+        <div class="welcome" id="welcome">
+          <h2>Nothing on the desk yet</h2>
+          <p>Add a document on the shelf to the left, then ask a question below. Answers are drawn only from what you've added — with the exact page or slide cited.</p>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="composer-inner">
+          <textarea id="questionInput" placeholder="Ask a question about your documents…" rows="1"></textarea>
+          <button id="sendBtn">Ask</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+<script>
+const uploadZone = document.getElementById('uploadZone');
+const fileInput = document.getElementById('fileInput');
+const uploadLabel = document.getElementById('uploadLabel');
+const docList = document.getElementById('docList');
+const statusLine = document.getElementById('statusLine');
+const thread = document.getElementById('thread');
+const welcome = document.getElementById('welcome');
+const questionInput = document.getElementById('questionInput');
+const sendBtn = document.getElementById('sendBtn');
+
+let docCount = 0;
+let apiKey = localStorage.getItem('rag_api_key') || '';
+
+function authHeaders(extra = {}) {
+  return apiKey ? { ...extra, 'X-API-Key': apiKey } : extra;
+}
+
+async function handleAuthError(res) {
+  if (res.status === 401) {
+    const entered = prompt('This server requires an API key. Enter it:');
+    if (entered) {
+      apiKey = entered.trim();
+      localStorage.setItem('rag_api_key', apiKey);
+      return true; // caller should retry
+    }
+  }
+  return false;
+}
+
+// ---------- Status + doc list on load ----------
+async function refreshStatus() {
+  try {
+    const res = await fetch('/api/status');
+    const data = await res.json();
+    statusLine.textContent = `${data.documents_indexed} chunk${data.documents_indexed === 1 ? '' : 's'} indexed · ${data.sources.length} document${data.sources.length === 1 ? '' : 's'}`;
+    if (data.sources.length > 0) {
+      docList.innerHTML = '<div class="section-label">On the shelf</div>';
+      data.sources.forEach(name => addDocToShelf(name, false));
+      docCount = data.sources.length;
+    }
+  } catch (e) {
+    statusLine.textContent = 'could not reach the server';
+  }
+}
+
+function addDocToShelf(name, animate = true) {
+  if (docCount === 0) docList.innerHTML = '<div class="section-label">On the shelf</div>';
+  const item = document.createElement('div');
+  item.className = 'doc-item';
+  if (!animate) item.style.animation = 'none';
+  item.innerHTML = `<span class="dot"></span><span class="name">${escapeHtml(name)}</span>`;
+  docList.appendChild(item);
+  docCount++;
+}
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+// ---------- Upload ----------
+uploadZone.addEventListener('click', (e) => { if (e.target !== fileInput) fileInput.click(); });
+fileInput.addEventListener('change', () => {
+  if (fileInput.files.length) uploadFile(fileInput.files[0]);
+});
+['dragover', 'dragleave', 'drop'].forEach(evt => {
+  uploadZone.addEventListener(evt, (e) => e.preventDefault());
+});
+uploadZone.addEventListener('dragover', () => uploadZone.classList.add('dragover'));
+uploadZone.addEventListener('dragleave', () => uploadZone.classList.remove('dragover'));
+uploadZone.addEventListener('drop', (e) => {
+  uploadZone.classList.remove('dragover');
+  if (e.dataTransfer.files.length) uploadFile(e.dataTransfer.files[0]);
+});
+
+async function uploadFile(file) {
+  uploadLabel.innerHTML = `Shelving “${escapeHtml(file.name)}”&hellip;`;
+  const formData = new FormData();
+  formData.append('file', file);
+  try {
+    let res = await fetch('/upload', { method: 'POST', headers: authHeaders(), body: formData });
+    if (res.status === 401 && await handleAuthError(res)) {
+      res = await fetch('/upload', { method: 'POST', headers: authHeaders(), body: formData });
+    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Upload failed');
+    addDocToShelf(file.name);
+    uploadLabel.innerHTML = `Added. Drop another, or click to add<br><span style="font-size:11px">PDF · DOCX · PPTX · TXT · MD · CSV · XLSX</span>`;
+    refreshStatus();
+  } catch (e) {
+    uploadLabel.innerHTML = `<span style="color:var(--error)">${escapeHtml(e.message)}</span><br><span style="font-size:11px">click to try another file</span>`;
+  }
+  fileInput.value = '';
+}
+
+// ---------- Chat ----------
+questionInput.addEventListener('input', () => {
+  questionInput.style.height = 'auto';
+  questionInput.style.height = Math.min(questionInput.scrollHeight, 140) + 'px';
+});
+questionInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendQuestion();
+  }
+});
+sendBtn.addEventListener('click', sendQuestion);
+
+async function sendQuestion() {
+  const question = questionInput.value.trim();
+  if (!question) return;
+
+  if (welcome) welcome.remove();
+
+  addMessage('user', question);
+  questionInput.value = '';
+  questionInput.style.height = 'auto';
+  sendBtn.disabled = true;
+
+  const thinkingEl = addThinking();
+
+  try {
+    let res = await fetch('/query', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ question })
+    });
+    if (res.status === 401 && await handleAuthError(res)) {
+      res = await fetch('/query', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ question })
+      });
+    }
+    const data = await res.json();
+    thinkingEl.remove();
+    if (!res.ok) {
+      addMessage('assistant', data.detail || 'Something went wrong.', [], true);
+    } else {
+      addMessage('assistant', data.answer, data.sources || []);
+    }
+  } catch (e) {
+    thinkingEl.remove();
+    addMessage('assistant', 'Could not reach the server. Is it still running?', [], true);
+  }
+  sendBtn.disabled = false;
+}
+
+function addMessage(role, text, sources = [], isError = false) {
+  const msg = document.createElement('div');
+  msg.className = `msg ${role}`;
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble' + (isError ? ' error' : '');
+  bubble.textContent = text;
+  msg.appendChild(bubble);
+
+  if (sources.length > 0) {
+    const srcWrap = document.createElement('div');
+    srcWrap.className = 'sources';
+    sources.forEach(s => {
+      const stamp = document.createElement('span');
+      stamp.className = 'stamp';
+      stamp.textContent = `${s.source} · p.${s.page}`;
+      srcWrap.appendChild(stamp);
+    });
+    msg.appendChild(srcWrap);
+  }
+
+  thread.appendChild(msg);
+  thread.scrollTop = thread.scrollHeight;
+  return msg;
+}
+
+function addThinking() {
+  const msg = document.createElement('div');
+  msg.className = 'msg assistant';
+  msg.innerHTML = `<div class="bubble"><div class="thinking"><span></span><span></span><span></span></div></div>`;
+  thread.appendChild(msg);
+  thread.scrollTop = thread.scrollHeight;
+  return msg;
+}
+
+refreshStatus();
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+venv/
+__pycache__/
+*.pyc
+.env
+chroma_db/
+data/uploads/*
+!data/uploads/.gitkeep
+.git/
+.gitignore
+*.md
+mcp_server.py
