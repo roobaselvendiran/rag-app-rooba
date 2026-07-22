@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from slowapi.errors import RateLimitExceeded
 
 from rag.chunking import SUPPORTED_EXTENSIONS, chunk_text, extract_text
-from rag.llm import generate_answer
+from rag.llm import generate_answer, generate_web_answer
 from rag.logging_config import configure_logging, logger
 from rag.security import RATE_LIMIT, limiter, require_api_key
 from rag.vectorstore import VectorStore
@@ -70,12 +70,13 @@ logger.info(f"Ready. {vector_store.document_count()} chunks already indexed.")
 class QueryRequest(BaseModel):
     question: str
     top_k: int | None = None
+    mode: str = "documents"  # "documents" or "web"
 
 
 class QueryResponse(BaseModel):
     answer: str
     sources: list[dict]
-
+    mode: str = "documents"
 
 @app.get("/")
 def serve_ui():
@@ -156,7 +157,18 @@ async def upload_document(
 @app.post("/query", response_model=QueryResponse)
 @limiter.limit(RATE_LIMIT)
 def query(request: Request, body: QueryRequest, _auth=Depends(require_api_key)):
-    """Ask a question. Retrieves relevant chunks and asks Claude to answer from them."""
+    """Ask a question. mode='documents' (default) retrieves from your uploaded
+    documents. mode='web' searches the live web via Claude's web search tool.
+    """
+    if body.mode == "web":
+        try:
+            result = generate_web_answer(claude_client, CLAUDE_MODEL, body.question)
+        except anthropic.APIError as e:
+            logger.error(f"Claude web search error: {e}")
+            raise HTTPException(status_code=502, detail="The AI service is temporarily unavailable.")
+        return QueryResponse(answer=result["answer"], sources=result["sources"], mode="web")
+
+    # --- existing document-search behavior, unchanged ---
     if vector_store.document_count() == 0:
         raise HTTPException(
             status_code=400,
@@ -180,4 +192,4 @@ def query(request: Request, body: QueryRequest, _auth=Depends(require_api_key)):
         }
         for c in chunks
     ]
-    return QueryResponse(answer=answer, sources=sources)
+    return QueryResponse(answer=answer, sources=sources, mode="documents")

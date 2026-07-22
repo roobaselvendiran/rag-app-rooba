@@ -297,6 +297,31 @@
   @media (prefers-reduced-motion: reduce) {
     .msg, .doc-item, .thinking span { animation: none !important; }
   }
+  .mode-toggle {
+  display: flex;
+  gap: 8px;
+  max-width: 680px;
+  margin: 0 auto 10px;
+}
+.mode-btn {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-soft);
+  border-radius: var(--radius);
+  font-family: 'IBM Plex Sans', sans-serif;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.mode-btn:hover { border-color: var(--teal); }
+.mode-btn.active {
+  background: var(--teal-deep);
+  border-color: var(--teal-deep);
+  color: var(--paper-raised);
+}
 </style>
 </head>
 <body>
@@ -330,6 +355,11 @@
 
       <div class="composer">
         <div class="composer-inner">
+		<div class="mode-toggle" id="modeToggle">
+  <button type="button" class="mode-btn active" data-mode="documents">📚 My Documents</button>
+  <button type="button" class="mode-btn" data-mode="web">🌐 Web Search</button>
+</div>
+
           <textarea id="questionInput" placeholder="Ask a question about your documents…" rows="1"></textarea>
           <button id="sendBtn">Ask</button>
         </div>
@@ -347,6 +377,16 @@ const thread = document.getElementById('thread');
 const welcome = document.getElementById('welcome');
 const questionInput = document.getElementById('questionInput');
 const sendBtn = document.getElementById('sendBtn');
+
+let currentMode = 'documents';
+const modeToggle = document.getElementById('modeToggle');
+modeToggle.addEventListener('click', (e) => {
+  const btn = e.target.closest('.mode-btn');
+  if (!btn) return;
+  currentMode = btn.dataset.mode;
+  modeToggle.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b === btn));
+});
+ 
 
 let docCount = 0;
 let apiKey = localStorage.getItem('rag_api_key') || '';
@@ -447,36 +487,43 @@ questionInput.addEventListener('keydown', (e) => {
 });
 sendBtn.addEventListener('click', sendQuestion);
 
+
+// --- Replace the body of your existing sendQuestion() fetch call with this ---
+// (keep the surrounding function structure — just update the fetch body and
+// the addMessage call at the end to use data.mode)
 async function sendQuestion() {
   const question = questionInput.value.trim();
   if (!question) return;
-
+ 
   if (welcome) welcome.remove();
-
+ 
   addMessage('user', question);
   questionInput.value = '';
   questionInput.style.height = 'auto';
   sendBtn.disabled = true;
-
+ 
   const thinkingEl = addThinking();
-
+ 
   try {
     let res = await fetch('/query', {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ question })
+      body: JSON.stringify({ question, mode: currentMode })
     });
     if (res.status === 401 && await handleAuthError(res)) {
       res = await fetch('/query', {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ question })
+        body: JSON.stringify({ question, mode: currentMode })
       });
     }
     const data = await res.json();
     thinkingEl.remove();
     if (!res.ok) {
       addMessage('assistant', data.detail || 'Something went wrong.', [], true);
+    } else if (data.mode === 'web') {
+      // Web sources have {title, url} instead of {source, page}
+      addMessage('assistant', data.answer, data.sources || [], false, true);
     } else {
       addMessage('assistant', data.answer, data.sources || []);
     }
@@ -486,32 +533,39 @@ async function sendQuestion() {
   }
   sendBtn.disabled = false;
 }
-
-function addMessage(role, text, sources = [], isError = false) {
+ //--- Replace your existing addMessage() function with this version ---
+// (adds a 5th param, isWeb, to render web-style citations differently)
+function addMessage(role, text, sources = [], isError = false, isWeb = false) {
   const msg = document.createElement('div');
   msg.className = `msg ${role}`;
   const bubble = document.createElement('div');
   bubble.className = 'bubble' + (isError ? ' error' : '');
   bubble.textContent = text;
   msg.appendChild(bubble);
-
+ 
   if (sources.length > 0) {
     const srcWrap = document.createElement('div');
     srcWrap.className = 'sources';
     sources.forEach(s => {
-      const stamp = document.createElement('span');
+      const stamp = document.createElement(isWeb ? 'a' : 'span');
       stamp.className = 'stamp';
-      stamp.textContent = `${s.source} · p.${s.page}`;
+      if (isWeb) {
+        stamp.href = s.url;
+        stamp.target = '_blank';
+        stamp.rel = 'noopener noreferrer';
+        stamp.textContent = s.title || s.url;
+      } else {
+        stamp.textContent = `${s.source} · p.${s.page}`;
+      }
       srcWrap.appendChild(stamp);
     });
     msg.appendChild(srcWrap);
   }
-
+ 
   thread.appendChild(msg);
   thread.scrollTop = thread.scrollHeight;
   return msg;
 }
-
 function addThinking() {
   const msg = document.createElement('div');
   msg.className = 'msg assistant';

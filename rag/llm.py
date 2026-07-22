@@ -51,3 +51,39 @@ def generate_answer(
     return "".join(
         block.text for block in response.content if block.type == "text"
     )
+def generate_web_answer(
+    client: anthropic.Anthropic,
+    model: str,
+    question: str,
+) -> dict:
+    """Answer a question using Claude's built-in web search tool, instead of
+    the uploaded documents. Returns the answer text plus the list of sources
+    Claude actually cited, so the UI can show them the same way document
+    citations are shown.
+    """
+    response = client.messages.create(
+        model=model,
+        max_tokens=1024,
+        messages=[{"role": "user", "content": question}],
+        tools=[{"type": "web_search_20250305", "name": "web_search"}],
+    )
+
+    answer_parts = []
+    sources = []
+    seen_urls = set()
+
+    for block in response.content:
+        if block.type == "text":
+            answer_parts.append(block.text)
+            # Web search results attach citations to text blocks
+            for citation in getattr(block, "citations", None) or []:
+                url = getattr(citation, "url", None)
+                title = getattr(citation, "title", None) or url
+                if url and url not in seen_urls:
+                    seen_urls.add(url)
+                    sources.append({"title": title, "url": url})
+
+    return {
+        "answer": "".join(answer_parts),
+        "sources": sources,
+    }
