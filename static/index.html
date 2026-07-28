@@ -244,6 +244,14 @@
     letter-spacing: 0.02em;
   }
 
+  .stream-cursor {
+    display: inline-block;
+    color: var(--teal);
+    font-weight: 600;
+    animation: blink 0.9s step-start infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
   .thinking {
     display: flex;
     gap: 4px;
@@ -519,9 +527,6 @@ questionInput.addEventListener('keydown', (e) => {
 sendBtn.addEventListener('click', sendQuestion);
 
 
-// --- Replace the body of your existing sendQuestion() fetch call with this ---
-// (keep the surrounding function structure — just update the fetch body and
-// the addMessage call at the end to use data.mode)
 async function sendQuestion() {
   const question = questionInput.value.trim();
   if (!question) return;
@@ -533,36 +538,68 @@ async function sendQuestion() {
   questionInput.style.height = 'auto';
   sendBtn.disabled = true;
  
-  const thinkingEl = addThinking();
   const startTime = performance.now();
- 
+  const isWeb = currentMode === 'web';
+  const streamRef = addStreamingMessage();
+
   try {
-    let res = await fetch('/query', {
+    let res = await fetch('/query/stream', {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ question, mode: currentMode })
     });
     if (res.status === 401 && await handleAuthError(res)) {
-      res = await fetch('/query', {
+      res = await fetch('/query/stream', {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ question, mode: currentMode })
       });
     }
-    const data = await res.json();
+
+    if (!res.ok || !res.body) {
+      let detail = 'Something went wrong.';
+      try { const data = await res.json(); detail = data.detail || detail; } catch (e) {}
+      finalizeStreamingMessage(streamRef, detail, [], true, false, null);
+      sendBtn.disabled = false;
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let fullText = '';
+    let sources = [];
+    let errorDetail = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop(); // last element may be a partial line, keep for next chunk
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let event;
+        try { event = JSON.parse(line); } catch (e) { continue; }
+        if (event.type === 'delta') {
+          fullText += event.text;
+          updateStreamingText(streamRef, fullText);
+        } else if (event.type === 'sources') {
+          sources = event.sources || [];
+        } else if (event.type === 'error') {
+          errorDetail = event.detail;
+        }
+      }
+    }
+
     const elapsed = (performance.now() - startTime) / 1000;
-    thinkingEl.remove();
-    if (!res.ok) {
-      addMessage('assistant', data.detail || 'Something went wrong.', [], true);
-    } else if (data.mode === 'web') {
-      // Web sources have {title, url} instead of {source, page}
-      addMessage('assistant', data.answer, data.sources || [], false, true, elapsed);
+    if (errorDetail) {
+      finalizeStreamingMessage(streamRef, errorDetail, [], true, false, null);
     } else {
-      addMessage('assistant', data.answer, data.sources || [], false, false, elapsed);
+      finalizeStreamingMessage(streamRef, fullText, sources, false, isWeb, elapsed);
     }
   } catch (e) {
-    thinkingEl.remove();
-    addMessage('assistant', 'Could not reach the server. Is it still running?', [], true);
+    finalizeStreamingMessage(streamRef, 'Could not reach the server. Is it still running?', [], true, false, null);
   }
   sendBtn.disabled = false;
 }
@@ -647,13 +684,75 @@ async function copyToClipboard(text, btn) {
     setTimeout(() => { btn.innerHTML = '&#128203; Copy'; }, 1500);
   }
 }
-function addThinking() {
+function addStreamingMessage() {
   const msg = document.createElement('div');
   msg.className = 'msg assistant';
-  msg.innerHTML = `<div class="bubble"><div class="thinking"><span></span><span></span><span></span></div></div>`;
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  const textSpan = document.createElement('span');
+  textSpan.className = 'stream-text';
+  const cursor = document.createElement('span');
+  cursor.className = 'stream-cursor';
+  cursor.textContent = '\u258B';
+  bubble.appendChild(textSpan);
+  bubble.appendChild(cursor);
+  msg.appendChild(bubble);
   thread.appendChild(msg);
   thread.scrollTop = thread.scrollHeight;
-  return msg;
+  return { msg, bubble, textSpan, cursor };
+}
+
+function updateStreamingText(ref, text) {
+  ref.textSpan.textContent = text;
+  thread.scrollTop = thread.scrollHeight;
+}
+
+function finalizeStreamingMessage(ref, text, sources, isError, isWeb, elapsed) {
+  ref.cursor.remove();
+  if (isError) ref.bubble.classList.add('error');
+  ref.textSpan.textContent = text;
+
+  if (!isError && sources && sources.length > 0) {
+    const srcWrap = document.createElement('div');
+    srcWrap.className = 'sources';
+    sources.forEach(s => {
+      const stamp = document.createElement(isWeb ? 'a' : 'span');
+      stamp.className = 'stamp';
+      if (isWeb) {
+        stamp.href = s.url;
+        stamp.target = '_blank';
+        stamp.rel = 'noopener noreferrer';
+        stamp.textContent = s.title || s.url;
+      } else {
+        stamp.textContent = `${s.source} · p.${s.page}`;
+      }
+      srcWrap.appendChild(stamp);
+    });
+    ref.msg.appendChild(srcWrap);
+  }
+
+  if (!isError) {
+    const footer = document.createElement('div');
+    footer.className = 'msg-footer';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'copy-btn';
+    copyBtn.type = 'button';
+    copyBtn.innerHTML = '&#128203; Copy';
+    copyBtn.addEventListener('click', () => copyToClipboard(text, copyBtn));
+    footer.appendChild(copyBtn);
+
+    if (elapsed !== null) {
+      const timeEl = document.createElement('span');
+      timeEl.className = 'elapsed-time';
+      timeEl.textContent = `${elapsed.toFixed(1)}s`;
+      footer.appendChild(timeEl);
+    }
+
+    ref.msg.appendChild(footer);
+  }
+
+  thread.scrollTop = thread.scrollHeight;
 }
 
 refreshStatus();

@@ -83,7 +83,74 @@ def generate_web_answer(
                     seen_urls.add(url)
                     sources.append({"title": title, "url": url})
 
-    return {
-        "answer": "".join(answer_parts),
-        "sources": sources,
-    }
+def stream_answer(
+    client: anthropic.Anthropic,
+    model: str,
+    question: str,
+    chunks: list[dict],
+):
+    """Same as generate_answer, but yields events as the answer is generated:
+    {"type": "delta", "text": "..."} for each piece of text, then {"type": "done"}.
+    """
+    if not chunks:
+        yield {
+            "type": "delta",
+            "text": (
+                "I couldn't find any relevant information in the uploaded documents "
+                "to answer that question."
+            ),
+        }
+        yield {"type": "done"}
+        return
+
+    context_block = build_context_block(chunks)
+    user_message = (
+        f"Document excerpts:\n\n{context_block}\n\n"
+        f"---\n\nQuestion: {question}"
+    )
+
+    with client.messages.stream(
+        model=model,
+        max_tokens=1024,
+        system=SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": user_message}],
+    ) as stream:
+        for text in stream.text_stream:
+            yield {"type": "delta", "text": text}
+
+    yield {"type": "done"}
+
+
+def stream_web_answer(
+    client: anthropic.Anthropic,
+    model: str,
+    question: str,
+):
+    """Same as generate_web_answer, but yields text as it streams in, then a
+    final {"type": "sources", "sources": [...]} event once citations are
+    known (citations only resolve once the full message is complete), then
+    {"type": "done"}.
+    """
+    with client.messages.stream(
+        model=model,
+        max_tokens=1024,
+        messages=[{"role": "user", "content": question}],
+        tools=[{"type": "web_search_20250305", "name": "web_search"}],
+    ) as stream:
+        for text in stream.text_stream:
+            yield {"type": "delta", "text": text}
+        final_message = stream.get_final_message()
+
+    sources = []
+    seen_urls = set()
+    for block in final_message.content:
+        if block.type == "text":
+            for citation in getattr(block, "citations", None) or []:
+                url = getattr(citation, "url", None)
+                title = getattr(citation, "title", None) or url
+                if url and url not in seen_urls:
+                    seen_urls.add(url)
+                    sources.append({"title": title, "url": url})
+
+    yield {"type": "sources", "sources": sources}
+    yield {"type": "done"}

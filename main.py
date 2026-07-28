@@ -3,6 +3,7 @@
 Local dev:   uvicorn main:app --reload
 Production:  uvicorn main:app --host 0.0.0.0 --port 8000  (run via Docker, see Dockerfile)
 """
+import json
 import logging
 import os
 import shutil
@@ -12,12 +13,12 @@ import uuid
 import anthropic
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from slowapi.errors import RateLimitExceeded
 
 from rag.chunking import SUPPORTED_EXTENSIONS, chunk_text, extract_text
-from rag.llm import generate_answer, generate_web_answer
+from rag.llm import generate_answer, generate_web_answer, stream_answer, stream_web_answer
 from rag.logging_config import configure_logging, logger
 from rag.security import RATE_LIMIT, limiter, require_api_key
 from rag.vectorstore import VectorStore
@@ -193,3 +194,61 @@ def query(request: Request, body: QueryRequest, _auth=Depends(require_api_key)):
         for c in chunks
     ]
     return QueryResponse(answer=answer, sources=sources, mode="documents")
+
+
+@app.post("/query/stream")
+@limiter.limit(RATE_LIMIT)
+def query_stream(request: Request, body: QueryRequest, _auth=Depends(require_api_key)):
+    """Same as /query, but streams the answer as it's generated instead of
+    waiting for the full response. Emits newline-delimited JSON events:
+
+        {"type": "sources", "sources": [...]}   (documents mode: sent first;
+                                                   web mode: sent last, once
+                                                   citations are resolved)
+        {"type": "delta", "text": "..."}         (one or more, as text streams in)
+        {"type": "done"}
+        {"type": "error", "detail": "..."}       (on failure, ends the stream)
+    """
+    if body.mode == "web":
+        def event_gen():
+            try:
+                for event in stream_web_answer(claude_client, CLAUDE_MODEL, body.question):
+                    yield json.dumps(event) + "\n"
+            except anthropic.APIError as e:
+                logger.error(f"Claude web search stream error: {e}")
+                yield json.dumps(
+                    {"type": "error", "detail": "The AI service is temporarily unavailable."}
+                ) + "\n"
+
+        return StreamingResponse(event_gen(), media_type="application/x-ndjson")
+
+    # --- documents mode ---
+    if vector_store.document_count() == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="No documents indexed yet. Upload a document via /upload first.",
+        )
+
+    top_k = body.top_k or TOP_K
+    chunks = vector_store.query(body.question, top_k=top_k)
+    sources = [
+        {
+            "source": c["metadata"].get("source"),
+            "page": c["metadata"].get("page"),
+            "relevance_distance": round(c["distance"], 4),
+        }
+        for c in chunks
+    ]
+
+    def event_gen():
+        yield json.dumps({"type": "sources", "sources": sources}) + "\n"
+        try:
+            for event in stream_answer(claude_client, CLAUDE_MODEL, body.question, chunks):
+                yield json.dumps(event) + "\n"
+        except anthropic.APIError as e:
+            logger.error(f"Claude stream error: {e}")
+            yield json.dumps(
+                {"type": "error", "detail": "The AI service is temporarily unavailable."}
+            ) + "\n"
+
+    return StreamingResponse(event_gen(), media_type="application/x-ndjson")
