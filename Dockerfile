@@ -38,7 +38,7 @@ ENV PATH="/opt/venv/bin:$PATH"
 
 COPY . .
 
-RUN mkdir -p /app/data/uploads /app/chroma_db
+RUN mkdir -p /app/data/uploads /app/data/generated /app/chroma_db
 
 # Runs as a non-root user — standard hardening for containers. Ownership of
 # both /app and the venv must be handed to this user, or it can't read

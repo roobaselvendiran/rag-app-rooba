@@ -14,10 +14,12 @@ import anthropic
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from slowapi.errors import RateLimitExceeded
 
 from rag.chunking import SUPPORTED_EXTENSIONS, chunk_text, extract_text
+from rag.image_gen import generate_image
 from rag.llm import generate_answer, generate_web_answer, stream_answer, stream_web_answer
 from rag.logging_config import configure_logging, logger
 from rag.security import RATE_LIMIT, limiter, require_api_key
@@ -35,11 +37,16 @@ TOP_K = int(os.getenv("TOP_K", "5"))
 CHROMA_DIR = os.getenv("CHROMA_DIR", "./chroma_db")
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "./data/uploads")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
+HF_API_TOKEN = os.getenv("HF_API_TOKEN")  # required for /generate-image; unset = feature disabled
+HF_IMAGE_MODEL = os.getenv("HF_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell")
+GENERATED_DIR = os.getenv("GENERATED_DIR", "./data/generated")
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(GENERATED_DIR, exist_ok=True)
 
 app = FastAPI(title="RAG App", description="Ask questions about your uploaded documents.")
 app.state.limiter = limiter
+app.mount("/generated", StaticFiles(directory=GENERATED_DIR), name="generated")
 
 
 @app.exception_handler(RateLimitExceeded)
@@ -82,6 +89,10 @@ class QueryResponse(BaseModel):
 
 class DeleteRequest(BaseModel):
     filename: str
+
+
+class ImageRequest(BaseModel):
+    prompt: str
 
 @app.get("/")
 def serve_ui():
@@ -279,3 +290,35 @@ def query_stream(request: Request, body: QueryRequest, _auth=Depends(require_api
             ) + "\n"
 
     return StreamingResponse(event_gen(), media_type="application/x-ndjson")
+
+
+@app.post("/generate-image")
+@limiter.limit(RATE_LIMIT)
+def generate_image_endpoint(
+    request: Request, body: ImageRequest, _auth=Depends(require_api_key)
+):
+    """Generate an image from a text prompt via the Hugging Face Inference API
+    (open-weight models -- no paid API key needed). Saves the PNG to disk and
+    returns a URL the frontend can render directly.
+    """
+    if not HF_API_TOKEN:
+        raise HTTPException(
+            status_code=500,
+            detail="Image generation isn't configured. Set HF_API_TOKEN in the environment.",
+        )
+    if not body.prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
+
+    try:
+        image_bytes = generate_image(HF_API_TOKEN, HF_IMAGE_MODEL, body.prompt)
+    except (RuntimeError, ValueError) as e:
+        logger.error(f"Image generation failed: {e}")
+        raise HTTPException(status_code=502, detail=str(e))
+
+    filename = f"{uuid.uuid4().hex}.png"
+    save_path = os.path.join(GENERATED_DIR, filename)
+    with open(save_path, "wb") as f:
+        f.write(image_bytes)
+
+    logger.info(f"Generated image for prompt: {body.prompt[:60]!r}")
+    return {"image_url": f"/generated/{filename}", "prompt": body.prompt}

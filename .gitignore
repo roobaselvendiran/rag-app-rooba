@@ -5,3 +5,5 @@ __pycache__/
 chroma_db/
 data/uploads/*
 !data/uploads/.gitkeep
+data/generated/*
+!data/generated/.gitkeep

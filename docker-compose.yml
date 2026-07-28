@@ -5,13 +5,18 @@ services:
       - "8000:8000"
     env_file:
       - .env
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
     volumes:
       # Named volumes persist your vector index and uploaded files across
       # container restarts/rebuilds — without these, every redeploy wipes them.
       - chroma_data:/app/chroma_db
       - upload_data:/app/data/uploads
+      - generated_data:/app/data/generated
     restart: unless-stopped
 
 volumes:
   chroma_data:
   upload_data:
+  generated_data:

@@ -462,6 +462,7 @@
 		<div class="mode-toggle" id="modeToggle">
   <button type="button" class="mode-btn active" data-mode="documents">📚 My Documents</button>
   <button type="button" class="mode-btn" data-mode="web">🌐 Web Search</button>
+  <button type="button" class="mode-btn" data-mode="image">🎨 Generate Image</button>
 </div>
 
           <textarea id="questionInput" placeholder="Ask a question about your documents…" rows="1"></textarea>
@@ -484,11 +485,17 @@ const sendBtn = document.getElementById('sendBtn');
 
 let currentMode = 'documents';
 const modeToggle = document.getElementById('modeToggle');
+const MODE_PLACEHOLDERS = {
+  documents: 'Ask a question about your documents…',
+  web: 'Ask a question — searches the live web…',
+  image: 'Describe an image to generate…',
+};
 modeToggle.addEventListener('click', (e) => {
   const btn = e.target.closest('.mode-btn');
   if (!btn) return;
   currentMode = btn.dataset.mode;
   modeToggle.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b === btn));
+  questionInput.placeholder = MODE_PLACEHOLDERS[currentMode] || '';
 });
  
 
@@ -693,6 +700,13 @@ async function sendQuestion() {
  
   const startTime = performance.now();
   const isWeb = currentMode === 'web';
+
+  if (currentMode === 'image') {
+    await sendImagePrompt(question, startTime);
+    sendBtn.disabled = false;
+    return;
+  }
+
   const streamRef = addStreamingMessage();
 
   try {
@@ -755,6 +769,79 @@ async function sendQuestion() {
     finalizeStreamingMessage(streamRef, 'Could not reach the server. Is it still running?', [], true, false, null);
   }
   sendBtn.disabled = false;
+}
+
+// ---------- Image generation ----------
+async function sendImagePrompt(prompt, startTime) {
+  const loadingMsg = addImageLoadingMessage();
+
+  try {
+    let res = await fetch('/generate-image', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ prompt })
+    });
+    if (res.status === 401 && await handleAuthError(res)) {
+      res = await fetch('/generate-image', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ prompt })
+      });
+    }
+    const data = await res.json();
+    const elapsed = (performance.now() - startTime) / 1000;
+    if (!res.ok) {
+      finalizeImageMessage(loadingMsg, null, data.detail || 'Image generation failed.', true, null);
+    } else {
+      finalizeImageMessage(loadingMsg, data.image_url, null, false, elapsed);
+      conversationLog.push({ role: 'assistant', text: `[Generated image for: "${prompt}"](${data.image_url})`, sources: [], isWeb: false });
+    }
+  } catch (e) {
+    finalizeImageMessage(loadingMsg, null, 'Could not reach the server. Is it still running?', true, null);
+  }
+}
+
+function addImageLoadingMessage() {
+  const msg = document.createElement('div');
+  msg.className = 'msg assistant';
+  msg.innerHTML = `<div class="bubble"><div class="thinking"><span></span><span></span><span></span></div></div>`;
+  thread.appendChild(msg);
+  thread.scrollTop = thread.scrollHeight;
+  return msg;
+}
+
+function finalizeImageMessage(msgEl, imageUrl, errorText, isError, elapsed) {
+  const bubble = msgEl.querySelector('.bubble');
+  bubble.innerHTML = '';
+  if (isError) {
+    bubble.classList.add('error');
+    bubble.textContent = errorText;
+  } else {
+    const img = document.createElement('img');
+    img.src = imageUrl;
+    img.alt = 'Generated image';
+    img.style.cssText = 'max-width:100%; border-radius: var(--radius); display:block;';
+    bubble.appendChild(img);
+
+    const footer = document.createElement('div');
+    footer.className = 'msg-footer';
+
+    const downloadLink = document.createElement('a');
+    downloadLink.href = imageUrl;
+    downloadLink.download = 'generated-image.png';
+    downloadLink.className = 'copy-btn';
+    downloadLink.innerHTML = '&#8681; Download';
+    footer.appendChild(downloadLink);
+
+    if (elapsed !== null) {
+      const timeEl = document.createElement('span');
+      timeEl.className = 'elapsed-time';
+      timeEl.textContent = `${elapsed.toFixed(1)}s`;
+      footer.appendChild(timeEl);
+    }
+    msgEl.appendChild(footer);
+  }
+  thread.scrollTop = thread.scrollHeight;
 }
  //--- Replace your existing addMessage() function with this version ---
 // (adds a 5th param, isWeb, to render web-style citations differently)
