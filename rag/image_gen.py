@@ -15,7 +15,9 @@ Inference Providers" permission (https://huggingface.co/settings/tokens).
 """
 import time
 from io import BytesIO
+from urllib.parse import quote
 
+import httpx
 from huggingface_hub import InferenceClient
 from PIL import Image
 
@@ -151,5 +153,42 @@ def generate_video(
                 )
             last_error = message
             break
+
+    raise RuntimeError(last_error)
+
+
+def generate_image_pollinations(prompt: str, max_retries: int = 3) -> bytes:
+    """Generate an image from a text prompt via Pollinations.ai -- a free,
+    open-source image API that needs no account or API key. Anonymous use is
+    rate-limited (roughly one request per 15 seconds), so we retry with a
+    short wait if we get rate-limited rather than failing immediately.
+    Returns raw image bytes (JPEG).
+    """
+    if not prompt or not prompt.strip():
+        raise ValueError("Prompt cannot be empty.")
+
+    url = f"https://image.pollinations.ai/prompt/{quote(prompt)}"
+    params = {"model": "flux", "width": "1024", "height": "1024"}
+
+    last_error = "Image generation failed."
+    for attempt in range(max_retries):
+        try:
+            with httpx.Client(timeout=90, follow_redirects=True) as client:
+                response = client.get(url, params=params)
+        except httpx.RequestError as e:
+            last_error = f"Could not reach the image service: {e}"
+            time.sleep(5)
+            continue
+
+        if response.status_code == 200 and response.headers.get("content-type", "").startswith("image/"):
+            return response.content
+
+        if response.status_code == 429:
+            last_error = "Rate limited by the free image service. Please try again shortly."
+            time.sleep(15)
+            continue
+
+        last_error = f"HTTP {response.status_code} from the image service."
+        break
 
     raise RuntimeError(last_error)

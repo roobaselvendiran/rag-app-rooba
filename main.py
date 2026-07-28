@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from slowapi.errors import RateLimitExceeded
 
 from rag.chunking import SUPPORTED_EXTENSIONS, chunk_text, extract_text
-from rag.image_gen import edit_image, generate_image, generate_video
+from rag.image_gen import edit_image, generate_image_pollinations, generate_video
 from rag.llm import generate_answer, generate_web_answer, stream_answer, stream_web_answer
 from rag.logging_config import configure_logging, logger
 from rag.security import RATE_LIMIT, limiter, require_api_key
@@ -299,25 +299,21 @@ def query_stream(request: Request, body: QueryRequest, _auth=Depends(require_api
 def generate_image_endpoint(
     request: Request, body: ImageRequest, _auth=Depends(require_api_key)
 ):
-    """Generate an image from a text prompt via the Hugging Face Inference API
-    (open-weight models -- no paid API key needed). Saves the PNG to disk and
+    """Generate an image from a text prompt via Pollinations.ai -- a free,
+    open-source image API with no account or API key required, so this mode
+    works even without HF_API_TOKEN configured. Saves the image to disk and
     returns a URL the frontend can render directly.
     """
-    if not HF_API_TOKEN:
-        raise HTTPException(
-            status_code=500,
-            detail="Image generation isn't configured. Set HF_API_TOKEN in the environment.",
-        )
     if not body.prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
 
     try:
-        image_bytes = generate_image(HF_API_TOKEN, HF_IMAGE_MODEL, body.prompt)
+        image_bytes = generate_image_pollinations(body.prompt)
     except (RuntimeError, ValueError) as e:
         logger.error(f"Image generation failed: {e}")
         raise HTTPException(status_code=502, detail=str(e))
 
-    filename = f"{uuid.uuid4().hex}.png"
+    filename = f"{uuid.uuid4().hex}.jpg"
     save_path = os.path.join(GENERATED_DIR, filename)
     with open(save_path, "wb") as f:
         f.write(image_bytes)
