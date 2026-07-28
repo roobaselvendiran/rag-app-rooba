@@ -115,7 +115,20 @@
     animation: slideIn 0.25s ease;
   }
   .doc-item .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--teal); flex-shrink: 0; }
-  .doc-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .doc-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .doc-item .doc-delete {
+    flex-shrink: 0;
+    background: none;
+    border: none;
+    color: var(--ink-soft);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 2px 4px;
+    border-radius: 2px;
+  }
+  .doc-item .doc-delete:hover { color: var(--error); background: #F3E3E0; }
+  .doc-item.removing { animation: none; opacity: 0.4; pointer-events: none; }
 
   .empty-shelf {
     color: var(--ink-soft);
@@ -467,9 +480,43 @@ function addDocToShelf(name, animate = true) {
   const item = document.createElement('div');
   item.className = 'doc-item';
   if (!animate) item.style.animation = 'none';
-  item.innerHTML = `<span class="dot"></span><span class="name">${escapeHtml(name)}</span>`;
+  item.innerHTML = `<span class="dot"></span><span class="name">${escapeHtml(name)}</span><button type="button" class="doc-delete" title="Remove this document" aria-label="Remove ${escapeHtml(name)}">&times;</button>`;
+  item.querySelector('.doc-delete').addEventListener('click', () => deleteDocument(name, item));
   docList.appendChild(item);
   docCount++;
+}
+
+async function deleteDocument(name, item) {
+  if (!confirm(`Remove "${name}" from the shelf? This can't be undone.`)) return;
+  item.classList.add('removing');
+  try {
+    let res = await fetch('/documents', {
+      method: 'DELETE',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ filename: name })
+    });
+    if (res.status === 401 && await handleAuthError(res)) {
+      res = await fetch('/documents', {
+        method: 'DELETE',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ filename: name })
+      });
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.detail || 'Failed to remove document.');
+    }
+    item.remove();
+    docCount--;
+    if (docCount <= 0) {
+      docCount = 0;
+      docList.innerHTML = '<div class="empty-shelf">The shelf is empty. Add a document to begin.</div>';
+    }
+    refreshStatus();
+  } catch (e) {
+    item.classList.remove('removing');
+    alert(e.message);
+  }
 }
 
 function escapeHtml(str) {

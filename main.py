@@ -79,6 +79,10 @@ class QueryResponse(BaseModel):
     sources: list[dict]
     mode: str = "documents"
 
+
+class DeleteRequest(BaseModel):
+    filename: str
+
 @app.get("/")
 def serve_ui():
     return FileResponse(os.path.join(os.path.dirname(__file__), "static", "index.html"))
@@ -153,6 +157,29 @@ async def upload_document(
         "pages_extracted": len(pages),
         "chunks_added": added,
     }
+
+
+@app.delete("/documents")
+@limiter.limit(RATE_LIMIT)
+def delete_document(request: Request, body: DeleteRequest, _auth=Depends(require_api_key)):
+    """Remove a document's chunks from the vector store, plus its uploaded
+    file from disk if it's still there.
+    """
+    deleted = vector_store.delete_source(body.filename)
+    if deleted == 0:
+        raise HTTPException(
+            status_code=404, detail=f"No document named '{body.filename}' found."
+        )
+
+    file_path = os.path.join(UPLOAD_DIR, body.filename)
+    if os.path.exists(file_path):
+        try:
+            os.remove(file_path)
+        except OSError as e:
+            logger.warning(f"Could not remove uploaded file {file_path}: {e}")
+
+    logger.info(f"Deleted '{body.filename}': {deleted} chunks removed")
+    return {"filename": body.filename, "chunks_deleted": deleted}
 
 
 @app.post("/query", response_model=QueryResponse)

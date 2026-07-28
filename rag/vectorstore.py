@@ -51,3 +51,14 @@ class VectorStore:
         all_items = self.collection.get()
         sources = {m.get("source") for m in all_items.get("metadatas", []) if m}
         return sorted(sources)
+
+    def delete_source(self, source: str) -> int:
+        """Delete all chunks belonging to a given source filename.
+        Returns the number of chunks removed (0 if the source wasn't found).
+        """
+        matches = self.collection.get(where={"source": source})
+        ids = matches.get("ids", [])
+        if not ids:
+            return 0
+        self.collection.delete(ids=ids)
+        return len(ids)
