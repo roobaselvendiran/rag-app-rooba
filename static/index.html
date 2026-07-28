@@ -18,7 +18,24 @@
     --brass-soft: #E4D3A8;
     --line: #D8D8CC;
     --error: #A23E33;
+    --teal-tint: #E7EFEC;
+    --error-tint: #F3E3E0;
     --radius: 3px;
+  }
+
+  [data-theme="dark"] {
+    --paper: #171F1B;
+    --paper-raised: #1D2723;
+    --ink: #E7E9E2;
+    --ink-soft: #9DA89F;
+    --teal: #4FA89B;
+    --teal-deep: #6FC2B4;
+    --brass: #D6B876;
+    --brass-soft: #362D1B;
+    --line: #303D37;
+    --error: #E28E7F;
+    --teal-tint: #223530;
+    --error-tint: #3A2620;
   }
 
   * { box-sizing: border-box; }
@@ -69,6 +86,35 @@
     font-family: 'Newsreader', serif;
   }
 
+  .shelf-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .header-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .icon-btn {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    color: var(--ink-soft);
+    font-size: 14px;
+    width: 30px;
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .icon-btn:hover { border-color: var(--teal); color: var(--teal-deep); background: var(--teal-tint); }
+
   .upload-zone {
     border: 1.5px dashed var(--line);
     border-radius: var(--radius);
@@ -80,7 +126,7 @@
   }
   .upload-zone:hover, .upload-zone.dragover {
     border-color: var(--teal);
-    background: #E7EFEC;
+    background: var(--teal-tint);
   }
   .upload-zone .icon { font-size: 20px; margin-bottom: 6px; display: block; }
   .upload-zone .label { font-size: 13px; color: var(--ink-soft); }
@@ -127,7 +173,7 @@
     padding: 2px 4px;
     border-radius: 2px;
   }
-  .doc-item .doc-delete:hover { color: var(--error); background: #F3E3E0; }
+  .doc-item .doc-delete:hover { color: var(--error); background: var(--error-tint); }
   .doc-item.removing { animation: none; opacity: 0.4; pointer-events: none; }
 
   .empty-shelf {
@@ -247,8 +293,8 @@
     cursor: pointer;
     transition: all 0.15s;
   }
-  .copy-btn:hover { border-color: var(--teal); color: var(--teal-deep); background: #E7EFEC; }
-  .copy-btn.copied { border-color: var(--teal); color: var(--teal-deep); background: #E7EFEC; }
+  .copy-btn:hover { border-color: var(--teal); color: var(--teal-deep); background: var(--teal-tint); }
+  .copy-btn.copied { border-color: var(--teal); color: var(--teal-deep); background: var(--teal-tint); }
 
   .elapsed-time {
     font-family: 'IBM Plex Mono', monospace;
@@ -379,9 +425,15 @@
 <body>
   <div class="app">
     <aside class="shelf">
-      <div>
-        <h1>The Reading Room</h1>
-        <div class="tagline">ask only what the shelf can answer</div>
+      <div class="shelf-header">
+        <div>
+          <h1>The Reading Room</h1>
+          <div class="tagline">ask only what the shelf can answer</div>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="icon-btn" id="exportBtn" title="Export conversation">&#8681;</button>
+          <button type="button" class="icon-btn" id="themeToggle" title="Toggle dark mode">&#9789;</button>
+        </div>
       </div>
 
       <label class="upload-zone" id="uploadZone">
@@ -442,6 +494,60 @@ modeToggle.addEventListener('click', (e) => {
 
 let docCount = 0;
 let apiKey = localStorage.getItem('rag_api_key') || '';
+let conversationLog = [];
+
+// ---------- Theme toggle ----------
+const themeToggle = document.getElementById('themeToggle');
+const THEME_KEY = 'rag_theme';
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  themeToggle.innerHTML = theme === 'dark' ? '&#9728;' : '&#9789;';
+  themeToggle.title = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+}
+
+let currentTheme = localStorage.getItem(THEME_KEY)
+  || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+applyTheme(currentTheme);
+
+themeToggle.addEventListener('click', () => {
+  currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
+  localStorage.setItem(THEME_KEY, currentTheme);
+  applyTheme(currentTheme);
+});
+
+// ---------- Export conversation ----------
+document.getElementById('exportBtn').addEventListener('click', exportConversation);
+
+function exportConversation() {
+  if (conversationLog.length === 0) {
+    alert('Nothing to export yet — ask a question first.');
+    return;
+  }
+  let md = `# The Reading Room — conversation export\n\n_Exported ${new Date().toLocaleString()}_\n\n---\n\n`;
+  conversationLog.forEach(entry => {
+    if (entry.role === 'user') {
+      md += `**You:** ${entry.text}\n\n`;
+    } else {
+      md += `**Assistant:** ${entry.text}\n\n`;
+      if (entry.sources && entry.sources.length > 0) {
+        const srcText = entry.sources
+          .map(s => entry.isWeb ? (s.title || s.url) : `${s.source} (p.${s.page})`)
+          .join('; ');
+        md += `*Sources: ${srcText}*\n\n`;
+      }
+    }
+  });
+  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `reading-room-chat-${Date.now()}.md`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 function authHeaders(extra = {}) {
   return apiKey ? { ...extra, 'X-API-Key': apiKey } : extra;
@@ -653,6 +759,7 @@ async function sendQuestion() {
  //--- Replace your existing addMessage() function with this version ---
 // (adds a 5th param, isWeb, to render web-style citations differently)
 function addMessage(role, text, sources = [], isError = false, isWeb = false, elapsed = null) {
+  if (role === 'user') conversationLog.push({ role: 'user', text });
   const msg = document.createElement('div');
   msg.className = `msg ${role}`;
   const bubble = document.createElement('div');
@@ -755,6 +862,7 @@ function updateStreamingText(ref, text) {
 }
 
 function finalizeStreamingMessage(ref, text, sources, isError, isWeb, elapsed) {
+  if (!isError) conversationLog.push({ role: 'assistant', text, sources, isWeb });
   ref.cursor.remove();
   if (isError) ref.bubble.classList.add('error');
   ref.textSpan.textContent = text;
