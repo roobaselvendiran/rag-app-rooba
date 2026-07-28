@@ -12,14 +12,14 @@ import uuid
 
 import anthropic
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from slowapi.errors import RateLimitExceeded
 
 from rag.chunking import SUPPORTED_EXTENSIONS, chunk_text, extract_text
-from rag.image_gen import generate_image
+from rag.image_gen import edit_image, generate_image, generate_video
 from rag.llm import generate_answer, generate_web_answer, stream_answer, stream_web_answer
 from rag.logging_config import configure_logging, logger
 from rag.security import RATE_LIMIT, limiter, require_api_key
@@ -37,8 +37,10 @@ TOP_K = int(os.getenv("TOP_K", "5"))
 CHROMA_DIR = os.getenv("CHROMA_DIR", "./chroma_db")
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "./data/uploads")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
-HF_API_TOKEN = os.getenv("HF_API_TOKEN")  # required for /generate-image; unset = feature disabled
+HF_API_TOKEN = os.getenv("HF_API_TOKEN")  # required for /generate-image and /edit-image
 HF_IMAGE_MODEL = os.getenv("HF_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell")
+HF_EDIT_MODEL = os.getenv("HF_EDIT_MODEL", "timbrooks/instruct-pix2pix")
+HF_VIDEO_MODEL = os.getenv("HF_VIDEO_MODEL", "Wan-AI/Wan2.2-I2V-A14B")
 GENERATED_DIR = os.getenv("GENERATED_DIR", "./data/generated")
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -322,3 +324,96 @@ def generate_image_endpoint(
 
     logger.info(f"Generated image for prompt: {body.prompt[:60]!r}")
     return {"image_url": f"/generated/{filename}", "prompt": body.prompt}
+
+
+@app.post("/edit-image")
+@limiter.limit(RATE_LIMIT)
+async def edit_image_endpoint(
+    request: Request,
+    file: UploadFile = File(...),
+    prompt: str = Form(...),
+    _auth=Depends(require_api_key),
+):
+    """Edit an uploaded photo according to a text instruction (e.g. "turn this
+    into a watercolor painting") using an open-weight instruction-editing
+    model via the Hugging Face Inference API.
+    """
+    if not HF_API_TOKEN:
+        raise HTTPException(
+            status_code=500,
+            detail="Image generation isn't configured. Set HF_API_TOKEN in the environment.",
+        )
+    if not prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
+
+    content_type = file.content_type or ""
+    if not content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Uploaded file must be an image.")
+
+    max_bytes = MAX_UPLOAD_MB * 1024 * 1024
+    image_bytes = await file.read()
+    if len(image_bytes) > max_bytes:
+        raise HTTPException(
+            status_code=413, detail=f"Image exceeds the {MAX_UPLOAD_MB}MB limit."
+        )
+
+    try:
+        result_bytes = edit_image(HF_API_TOKEN, HF_EDIT_MODEL, image_bytes, prompt)
+    except (RuntimeError, ValueError) as e:
+        logger.error(f"Image edit failed: {e}")
+        raise HTTPException(status_code=502, detail=str(e))
+
+    filename = f"{uuid.uuid4().hex}.png"
+    save_path = os.path.join(GENERATED_DIR, filename)
+    with open(save_path, "wb") as f:
+        f.write(result_bytes)
+
+    logger.info(f"Edited image with prompt: {prompt[:60]!r}")
+    return {"image_url": f"/generated/{filename}", "prompt": prompt}
+
+
+@app.post("/generate-video")
+@limiter.limit(RATE_LIMIT)
+async def generate_video_endpoint(
+    request: Request,
+    file: UploadFile = File(...),
+    prompt: str = Form(...),
+    _auth=Depends(require_api_key),
+):
+    """Generate a short video from an uploaded image plus a motion prompt
+    (e.g. "the cat starts running") via the Hugging Face Inference API.
+    Video generation is heavier than image generation -- expect it to take
+    noticeably longer and to use more of your free-tier credits.
+    """
+    if not HF_API_TOKEN:
+        raise HTTPException(
+            status_code=500,
+            detail="Image generation isn't configured. Set HF_API_TOKEN in the environment.",
+        )
+    if not prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
+
+    content_type = file.content_type or ""
+    if not content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Uploaded file must be an image.")
+
+    max_bytes = MAX_UPLOAD_MB * 1024 * 1024
+    image_bytes = await file.read()
+    if len(image_bytes) > max_bytes:
+        raise HTTPException(
+            status_code=413, detail=f"Image exceeds the {MAX_UPLOAD_MB}MB limit."
+        )
+
+    try:
+        video_bytes = generate_video(HF_API_TOKEN, HF_VIDEO_MODEL, image_bytes, prompt)
+    except (RuntimeError, ValueError) as e:
+        logger.error(f"Video generation failed: {e}")
+        raise HTTPException(status_code=502, detail=str(e))
+
+    filename = f"{uuid.uuid4().hex}.mp4"
+    save_path = os.path.join(GENERATED_DIR, filename)
+    with open(save_path, "wb") as f:
+        f.write(video_bytes)
+
+    logger.info(f"Generated video with prompt: {prompt[:60]!r}")
+    return {"video_url": f"/generated/{filename}", "prompt": prompt}

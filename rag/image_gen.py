@@ -107,3 +107,49 @@ def edit_image(
             break
 
     raise RuntimeError(last_error)
+
+
+def generate_video(
+    hf_token: str, model: str, image_bytes: bytes, prompt: str, max_retries: int = 2
+) -> bytes:
+    """Generate a short video from an uploaded image plus a motion/action
+    prompt (e.g. "the cat starts running") using an image-to-video model.
+    Returns raw MP4 bytes.
+
+    Video generation is much heavier than image generation -- it commonly
+    takes a minute or more and uses a longer client timeout accordingly.
+    Retries are capped lower than image generation since each attempt is
+    expensive both in time and in the free-tier credits it consumes.
+    """
+    if not prompt or not prompt.strip():
+        raise ValueError("Prompt cannot be empty.")
+
+    try:
+        Image.open(BytesIO(image_bytes)).verify()
+    except Exception as e:
+        raise ValueError(f"Could not read the uploaded image: {e}")
+
+    # Long timeout: video generation can easily take past typical HTTP
+    # client defaults (which are often 30-60s).
+    client = InferenceClient(token=hf_token, provider="auto", timeout=300)
+
+    last_error = "Video generation failed."
+    for attempt in range(max_retries):
+        try:
+            return client.image_to_video(image_bytes, model=model, prompt=prompt)
+        except Exception as e:
+            message = str(e)
+            if _is_loading_error(message):
+                time.sleep(15)
+                last_error = "The model is still loading. Please try again in a moment."
+                continue
+            if _is_auth_error(message):
+                raise RuntimeError(
+                    "Your Hugging Face token doesn't have permission to call "
+                    "Inference Providers. Create a token with that permission at "
+                    "https://huggingface.co/settings/tokens."
+                )
+            last_error = message
+            break
+
+    raise RuntimeError(last_error)

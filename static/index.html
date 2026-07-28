@@ -420,6 +420,37 @@
   border-color: var(--teal-deep);
   color: var(--paper-raised);
 }
+.edit-attach {
+  max-width: 680px;
+  margin: 0 auto 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1.5px dashed var(--line);
+  border-radius: var(--radius);
+  padding: 6px 12px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  background: var(--paper);
+  transition: border-color 0.15s;
+}
+.attach-chip:hover { border-color: var(--teal); }
+.attach-clear {
+  background: none;
+  border: none;
+  color: var(--ink-soft);
+  cursor: pointer;
+  font-size: 15px;
+  padding: 2px 6px;
+  border-radius: 2px;
+}
+.attach-clear:hover { color: var(--error); background: var(--error-tint); }
 </style>
 </head>
 <body>
@@ -458,13 +489,21 @@
       </div>
 
       <div class="composer">
-        <div class="composer-inner">
 		<div class="mode-toggle" id="modeToggle">
   <button type="button" class="mode-btn active" data-mode="documents">📚 My Documents</button>
   <button type="button" class="mode-btn" data-mode="web">🌐 Web Search</button>
   <button type="button" class="mode-btn" data-mode="image">🎨 Generate Image</button>
+  <button type="button" class="mode-btn" data-mode="edit">✏️ Edit Photo</button>
+  <button type="button" class="mode-btn" data-mode="video">🎬 Image to Video</button>
 </div>
 
+        <div class="edit-attach" id="editAttach" style="display:none;">
+          <label class="attach-chip" for="editImageInput">📎 <span id="editFileName">Attach a photo</span></label>
+          <input type="file" id="editImageInput" accept="image/*" style="display:none;" />
+          <button type="button" id="editClearBtn" class="attach-clear" style="display:none;" title="Remove photo">&times;</button>
+        </div>
+
+        <div class="composer-inner">
           <textarea id="questionInput" placeholder="Ask a question about your documents…" rows="1"></textarea>
           <button id="sendBtn">Ask</button>
         </div>
@@ -489,13 +528,37 @@ const MODE_PLACEHOLDERS = {
   documents: 'Ask a question about your documents…',
   web: 'Ask a question — searches the live web…',
   image: 'Describe an image to generate…',
+  edit: 'Describe how to edit the attached photo…',
+  video: 'Describe how the photo should move…',
 };
+const editAttach = document.getElementById('editAttach');
 modeToggle.addEventListener('click', (e) => {
   const btn = e.target.closest('.mode-btn');
   if (!btn) return;
   currentMode = btn.dataset.mode;
   modeToggle.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b === btn));
   questionInput.placeholder = MODE_PLACEHOLDERS[currentMode] || '';
+  editAttach.style.display = (currentMode === 'edit' || currentMode === 'video') ? 'flex' : 'none';
+});
+
+// ---------- Edit-photo attachment ----------
+const editImageInput = document.getElementById('editImageInput');
+const editFileName = document.getElementById('editFileName');
+const editClearBtn = document.getElementById('editClearBtn');
+let editImageFile = null;
+
+editImageInput.addEventListener('change', () => {
+  if (editImageInput.files.length) {
+    editImageFile = editImageInput.files[0];
+    editFileName.textContent = editImageFile.name;
+    editClearBtn.style.display = 'inline-flex';
+  }
+});
+editClearBtn.addEventListener('click', () => {
+  editImageFile = null;
+  editImageInput.value = '';
+  editFileName.textContent = 'Attach a photo';
+  editClearBtn.style.display = 'none';
 });
  
 
@@ -707,6 +770,28 @@ async function sendQuestion() {
     return;
   }
 
+  if (currentMode === 'edit') {
+    if (!editImageFile) {
+      addMessage('assistant', 'Attach a photo first, then describe how you want it edited.', [], true);
+      sendBtn.disabled = false;
+      return;
+    }
+    await sendEditPrompt(question, editImageFile, startTime);
+    sendBtn.disabled = false;
+    return;
+  }
+
+  if (currentMode === 'video') {
+    if (!editImageFile) {
+      addMessage('assistant', 'Attach a photo first, then describe how it should move.', [], true);
+      sendBtn.disabled = false;
+      return;
+    }
+    await sendVideoPrompt(question, editImageFile, startTime);
+    sendBtn.disabled = false;
+    return;
+  }
+
   const streamRef = addStreamingMessage();
 
   try {
@@ -801,10 +886,96 @@ async function sendImagePrompt(prompt, startTime) {
   }
 }
 
-function addImageLoadingMessage() {
+async function sendEditPrompt(prompt, file, startTime) {
+  const loadingMsg = addImageLoadingMessage();
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('prompt', prompt);
+
+  try {
+    let res = await fetch('/edit-image', { method: 'POST', headers: authHeaders(), body: formData });
+    if (res.status === 401 && await handleAuthError(res)) {
+      res = await fetch('/edit-image', { method: 'POST', headers: authHeaders(), body: formData });
+    }
+    const data = await res.json();
+    const elapsed = (performance.now() - startTime) / 1000;
+    if (!res.ok) {
+      finalizeImageMessage(loadingMsg, null, data.detail || 'Image edit failed.', true, null);
+    } else {
+      finalizeImageMessage(loadingMsg, data.image_url, null, false, elapsed);
+      conversationLog.push({ role: 'assistant', text: `[Edited image: "${prompt}"](${data.image_url})`, sources: [], isWeb: false });
+      editImageFile = null;
+      editImageInput.value = '';
+      editFileName.textContent = 'Attach a photo';
+      editClearBtn.style.display = 'none';
+    }
+  } catch (e) {
+    finalizeImageMessage(loadingMsg, null, 'Could not reach the server. Is it still running?', true, null);
+  }
+}
+
+async function sendVideoPrompt(prompt, file, startTime) {
+  const loadingMsg = addImageLoadingMessage('Generating your video — this can take a minute or more…');
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('prompt', prompt);
+
+  try {
+    let res = await fetch('/generate-video', { method: 'POST', headers: authHeaders(), body: formData });
+    if (res.status === 401 && await handleAuthError(res)) {
+      res = await fetch('/generate-video', { method: 'POST', headers: authHeaders(), body: formData });
+    }
+    const data = await res.json();
+    const elapsed = (performance.now() - startTime) / 1000;
+    if (!res.ok) {
+      finalizeImageMessage(loadingMsg, null, data.detail || 'Video generation failed.', true, null);
+    } else {
+      finalizeVideoMessage(loadingMsg, data.video_url, elapsed);
+      conversationLog.push({ role: 'assistant', text: `[Generated video: "${prompt}"](${data.video_url})`, sources: [], isWeb: false });
+      editImageFile = null;
+      editImageInput.value = '';
+      editFileName.textContent = 'Attach a photo';
+      editClearBtn.style.display = 'none';
+    }
+  } catch (e) {
+    finalizeImageMessage(loadingMsg, null, 'Could not reach the server. Is it still running?', true, null);
+  }
+}
+
+function finalizeVideoMessage(msgEl, videoUrl, elapsed) {
+  const bubble = msgEl.querySelector('.bubble');
+  bubble.innerHTML = '';
+  const video = document.createElement('video');
+  video.src = videoUrl;
+  video.controls = true;
+  video.style.cssText = 'max-width:100%; border-radius: var(--radius); display:block;';
+  bubble.appendChild(video);
+
+  const footer = document.createElement('div');
+  footer.className = 'msg-footer';
+
+  const downloadLink = document.createElement('a');
+  downloadLink.href = videoUrl;
+  downloadLink.download = 'generated-video.mp4';
+  downloadLink.className = 'copy-btn';
+  downloadLink.innerHTML = '&#8681; Download';
+  footer.appendChild(downloadLink);
+
+  if (elapsed !== null) {
+    const timeEl = document.createElement('span');
+    timeEl.className = 'elapsed-time';
+    timeEl.textContent = `${elapsed.toFixed(1)}s`;
+    footer.appendChild(timeEl);
+  }
+  msgEl.appendChild(footer);
+  thread.scrollTop = thread.scrollHeight;
+}
+
+function addImageLoadingMessage(label) {
   const msg = document.createElement('div');
   msg.className = 'msg assistant';
-  msg.innerHTML = `<div class="bubble"><div class="thinking"><span></span><span></span><span></span></div></div>`;
+  const noteHtml = label ? `<div style="font-size:12px;color:var(--ink-soft);margin-top:6px;">${label}</div>` : '';
+  msg.innerHTML = `<div class="bubble"><div class="thinking"><span></span><span></span><span></span></div>${noteHtml}</div>`;
   thread.appendChild(msg);
   thread.scrollTop = thread.scrollHeight;
   return msg;
