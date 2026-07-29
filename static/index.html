@@ -457,6 +457,19 @@
   font-size: 16px;
   flex-shrink: 0;
 }
+#micLangSelect {
+  height: 40px;
+  flex-shrink: 0;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--ink-soft);
+  font-family: 'IBM Plex Sans', sans-serif;
+  font-size: 12px;
+  padding: 0 6px;
+  cursor: pointer;
+}
+#micLangSelect:hover { border-color: var(--teal); }
 #micBtn.recording {
   border-color: var(--error);
   color: var(--error);
@@ -521,6 +534,16 @@
 
         <div class="composer-inner">
           <textarea id="questionInput" placeholder="Ask a question about your documents…" rows="1"></textarea>
+          <select id="micLangSelect" title="Speech language" style="display:none;">
+            <option value="en-US">English</option>
+            <option value="ta-IN">தமிழ் (Tamil)</option>
+            <option value="hi-IN">हिन्दी (Hindi)</option>
+            <option value="te-IN">తెలుగు (Telugu)</option>
+            <option value="kn-IN">ಕನ್ನಡ (Kannada)</option>
+            <option value="ml-IN">മലയാളം (Malayalam)</option>
+            <option value="es-ES">Español</option>
+            <option value="fr-FR">Français</option>
+          </select>
           <button type="button" id="micBtn" class="icon-btn" title="Speak your question" style="display:none;">🎤</button>
           <button id="sendBtn">Ask</button>
         </div>
@@ -768,15 +791,22 @@ sendBtn.addEventListener('click', sendQuestion);
 
 // ---------- Speech-to-text (mic button) ----------
 const micBtn = document.getElementById('micBtn');
+const micLangSelect = document.getElementById('micLangSelect');
 const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 if (SpeechRecognitionAPI) {
   micBtn.style.display = 'inline-flex';
+  micLangSelect.style.display = 'inline-flex';
+
+  const savedLang = localStorage.getItem('rag_speech_lang');
+  if (savedLang) micLangSelect.value = savedLang;
+  micLangSelect.addEventListener('change', () => {
+    localStorage.setItem('rag_speech_lang', micLangSelect.value);
+  });
 
   const recognition = new SpeechRecognitionAPI();
   recognition.continuous = false;
   recognition.interimResults = true;
-  recognition.lang = 'en-US';
 
   let isRecording = false;
   let baseText = '';
@@ -786,6 +816,7 @@ if (SpeechRecognitionAPI) {
       recognition.stop();
       return;
     }
+    recognition.lang = micLangSelect.value;
     baseText = questionInput.value ? questionInput.value.trim() + ' ' : '';
     try {
       recognition.start();
