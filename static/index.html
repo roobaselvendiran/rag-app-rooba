@@ -176,6 +176,57 @@
   .doc-item .doc-delete:hover { color: var(--error); background: var(--error-tint); }
   .doc-item.removing { animation: none; opacity: 0.4; pointer-events: none; }
 
+  .history-panel { margin-top: 18px; }
+  .history-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .history-clear {
+    background: none;
+    border: none;
+    color: var(--ink-soft);
+    font-size: 11px;
+    cursor: pointer;
+    text-decoration: underline;
+    padding: 2px 4px;
+  }
+  .history-clear:hover { color: var(--error); }
+  .history-list { display: flex; flex-direction: column; gap: 6px; }
+  .history-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: border-color 0.15s;
+  }
+  .history-item:hover { border-color: var(--teal); }
+  .history-item .h-mode { flex-shrink: 0; font-size: 12px; }
+  .history-item .h-text {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-soft);
+  }
+  .history-item .h-remove {
+    flex-shrink: 0;
+    background: none;
+    border: none;
+    color: var(--ink-soft);
+    font-size: 13px;
+    cursor: pointer;
+    padding: 2px 4px;
+    border-radius: 2px;
+  }
+  .history-item .h-remove:hover { color: var(--error); background: var(--error-tint); }
+
   .empty-shelf {
     color: var(--ink-soft);
     font-size: 13px;
@@ -506,6 +557,14 @@
         <div class="empty-shelf">The shelf is empty. Add a document to begin.</div>
       </div>
 
+      <div class="history-panel" id="historyPanel" style="display:none;">
+        <div class="history-header">
+          <span class="section-label">Recent</span>
+          <button type="button" id="clearHistoryBtn" class="history-clear">Clear</button>
+        </div>
+        <div class="history-list" id="historyList"></div>
+      </div>
+
       <div class="status-line" id="statusLine">checking connection&hellip;</div>
     </aside>
 
@@ -572,14 +631,93 @@ const MODE_PLACEHOLDERS = {
   video: 'Describe how the photo should move…',
 };
 const editAttach = document.getElementById('editAttach');
+
+function switchMode(mode) {
+  currentMode = mode;
+  modeToggle.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  questionInput.placeholder = MODE_PLACEHOLDERS[currentMode] || '';
+  editAttach.style.display = (currentMode === 'edit' || currentMode === 'video') ? 'flex' : 'none';
+}
+
 modeToggle.addEventListener('click', (e) => {
   const btn = e.target.closest('.mode-btn');
   if (!btn) return;
-  currentMode = btn.dataset.mode;
-  modeToggle.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b === btn));
-  questionInput.placeholder = MODE_PLACEHOLDERS[currentMode] || '';
-  editAttach.style.display = (currentMode === 'edit' || currentMode === 'video') ? 'flex' : 'none';
+  switchMode(btn.dataset.mode);
 });
+
+// ---------- Recent search history (persisted in localStorage) ----------
+const MODE_ICONS = { documents: '📚', web: '🌐', image: '🎨', edit: '✏️', video: '🎬' };
+const HISTORY_KEY = 'rag_search_history';
+const HISTORY_LIMIT = 20;
+const historyPanel = document.getElementById('historyPanel');
+const historyListEl = document.getElementById('historyList');
+let searchHistory = [];
+
+try {
+  const stored = localStorage.getItem(HISTORY_KEY);
+  searchHistory = stored ? JSON.parse(stored) : [];
+} catch (e) {
+  searchHistory = [];
+}
+
+function saveHistory() {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory));
+  } catch (e) {
+    // localStorage full or unavailable -- history just won't persist, non-fatal
+  }
+}
+
+function addToHistory(text, mode) {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  // Drop an identical earlier entry in the same mode so it moves to the top instead of duplicating
+  searchHistory = searchHistory.filter(h => !(h.text === trimmed && h.mode === mode));
+  searchHistory.unshift({ text: trimmed, mode, ts: Date.now() });
+  if (searchHistory.length > HISTORY_LIMIT) searchHistory = searchHistory.slice(0, HISTORY_LIMIT);
+  saveHistory();
+  renderHistory();
+}
+
+function renderHistory() {
+  if (searchHistory.length === 0) {
+    historyPanel.style.display = 'none';
+    return;
+  }
+  historyPanel.style.display = 'block';
+  historyListEl.innerHTML = '';
+  searchHistory.forEach((entry, idx) => {
+    const item = document.createElement('div');
+    item.className = 'history-item';
+    item.innerHTML = `<span class="h-mode">${MODE_ICONS[entry.mode] || '💬'}</span><span class="h-text"></span><button type="button" class="h-remove" title="Remove">&times;</button>`;
+    item.querySelector('.h-text').textContent = entry.text;
+    item.addEventListener('click', (e) => {
+      if (e.target.closest('.h-remove')) return;
+      switchMode(entry.mode);
+      questionInput.value = entry.text;
+      questionInput.style.height = 'auto';
+      questionInput.style.height = questionInput.scrollHeight + 'px';
+      questionInput.focus();
+    });
+    item.querySelector('.h-remove').addEventListener('click', (e) => {
+      e.stopPropagation();
+      searchHistory.splice(idx, 1);
+      saveHistory();
+      renderHistory();
+    });
+    historyListEl.appendChild(item);
+  });
+}
+
+document.getElementById('clearHistoryBtn').addEventListener('click', () => {
+  if (searchHistory.length === 0) return;
+  if (!confirm('Clear your recent search history?')) return;
+  searchHistory = [];
+  saveHistory();
+  renderHistory();
+});
+
+renderHistory();
 
 // ---------- Edit-photo attachment ----------
 const editImageInput = document.getElementById('editImageInput');
@@ -863,6 +1001,7 @@ async function sendQuestion() {
   if (welcome) welcome.remove();
  
   addMessage('user', question);
+  addToHistory(question, currentMode);
   questionInput.value = '';
   questionInput.style.height = 'auto';
   sendBtn.disabled = true;
