@@ -416,9 +416,9 @@
 }
 .mode-btn:hover { border-color: var(--teal); }
 .mode-btn.active {
-  background: var(--teal-deep);
-  border-color: var(--teal-deep);
-  color: var(--paper-raised);
+  background: var(--brass-soft);
+  border-color: var(--brass);
+  color: var(--teal-deep);
 }
 .edit-attach {
   max-width: 680px;
@@ -451,6 +451,22 @@
   border-radius: 2px;
 }
 .attach-clear:hover { color: var(--error); background: var(--error-tint); }
+#micBtn {
+  width: 40px;
+  height: 40px;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+#micBtn.recording {
+  border-color: var(--error);
+  color: var(--error);
+  background: var(--error-tint);
+  animation: mic-pulse 1.2s ease-in-out infinite;
+}
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 var(--error-tint); }
+  50% { box-shadow: 0 0 0 6px transparent; }
+}
 </style>
 </head>
 <body>
@@ -505,6 +521,7 @@
 
         <div class="composer-inner">
           <textarea id="questionInput" placeholder="Ask a question about your documents…" rows="1"></textarea>
+          <button type="button" id="micBtn" class="icon-btn" title="Speak your question" style="display:none;">🎤</button>
           <button id="sendBtn">Ask</button>
         </div>
       </div>
@@ -748,6 +765,64 @@ questionInput.addEventListener('keydown', (e) => {
   }
 });
 sendBtn.addEventListener('click', sendQuestion);
+
+// ---------- Speech-to-text (mic button) ----------
+const micBtn = document.getElementById('micBtn');
+const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+if (SpeechRecognitionAPI) {
+  micBtn.style.display = 'inline-flex';
+
+  const recognition = new SpeechRecognitionAPI();
+  recognition.continuous = false;
+  recognition.interimResults = true;
+  recognition.lang = 'en-US';
+
+  let isRecording = false;
+  let baseText = '';
+
+  micBtn.addEventListener('click', () => {
+    if (isRecording) {
+      recognition.stop();
+      return;
+    }
+    baseText = questionInput.value ? questionInput.value.trim() + ' ' : '';
+    try {
+      recognition.start();
+    } catch (e) {
+      // start() throws if called while already active; ignore
+    }
+  });
+
+  recognition.addEventListener('start', () => {
+    isRecording = true;
+    micBtn.classList.add('recording');
+    micBtn.title = 'Listening — click to stop';
+  });
+
+  recognition.addEventListener('result', (event) => {
+    let transcript = '';
+    for (let i = 0; i < event.results.length; i++) {
+      transcript += event.results[i][0].transcript;
+    }
+    questionInput.value = baseText + transcript;
+    questionInput.style.height = 'auto';
+    questionInput.style.height = questionInput.scrollHeight + 'px';
+  });
+
+  recognition.addEventListener('error', (event) => {
+    if (event.error !== 'no-speech' && event.error !== 'aborted') {
+      addMessage('assistant', `Speech recognition error: ${event.error}. You can still type your question.`, [], true);
+    }
+  });
+
+  recognition.addEventListener('end', () => {
+    isRecording = false;
+    micBtn.classList.remove('recording');
+    micBtn.title = 'Speak your question';
+  });
+}
+// If unsupported (e.g. Firefox), micBtn stays hidden -- no broken UI shown.
 
 
 async function sendQuestion() {
